@@ -58,6 +58,82 @@ def remove_nonpolar_hydrogens(mol):
     return out
 
 
+def load_ligand(ligand_path):
+    """
+    Load ligand from MOL2 or SDF, hydrogens kept. If the MOL2 file fails to
+    parse, try the SDF file next to it.
+    """
+    ligand = None
+
+    if ligand_path.endswith(".mol2") and os.path.exists(ligand_path):
+        ligand = MolFromMol2File(
+            ligand_path,
+            sanitize=True,
+            removeHs=False,
+        )
+
+    if ligand is not None:
+        return ligand
+
+    sdf_path = ligand_path[: -len(".mol2")] + ".sdf" if ligand_path.endswith(".mol2") else ligand_path
+
+    if os.path.exists(sdf_path):
+        suppl = Chem.SDMolSupplier(
+            sdf_path,
+            sanitize=True,
+            removeHs=False,
+        )
+
+        if suppl is not None and len(suppl) > 0:
+            ligand = suppl[0]
+
+    return ligand
+
+
+def pocket_hydrogen_view(pocket, pocket_hydrogens):
+    """
+    The pocket as the graph sees it, from the pocket read with every hydrogen.
+
+    pocket_hydrogens:
+        "all"   - keep every hydrogen in the file as a node
+        "polar" - drop hydrogens bonded to carbon
+        "none"  - heavy atoms only
+    Removed hydrogens are kept as H counts on their heavy atom,
+    so GetTotalNumHs() stays correct. The input molecule is not changed.
+    """
+    if pocket is None or pocket_hydrogens == "all":
+        return pocket
+
+    if pocket_hydrogens == "none":
+        params = Chem.RemoveHsParameters()
+        params.removeDegreeZero = True
+        pocket = Chem.RemoveHs(pocket, params, sanitize=False)
+        pocket.UpdatePropertyCache(strict=False)
+        return pocket
+
+    if pocket_hydrogens == "polar":
+        return remove_nonpolar_hydrogens(pocket)
+
+    raise ValueError("pocket_hydrogens must be 'all', 'polar' or 'none'")
+
+
+def load_pocket_file(pocket_path):
+    """Protein pocket from a PDB file, every hydrogen of the file kept."""
+    if not os.path.exists(pocket_path):
+        return None
+
+    return MolFromPDBFile(
+        pocket_path,
+        sanitize=True,
+        removeHs=False,
+    )
+
+
+def load_pocket(pocket_path, pocket_hydrogens="all"):
+    """Protein pocket from a PDB file, hydrogens as in pocket_hydrogen_view."""
+    return pocket_hydrogen_view(load_pocket_file(pocket_path), pocket_hydrogens)
+
+
 class _GraphShard(InMemoryDataset):
     """
     One collated shard of graphs, loaded from disk (never processed here).
@@ -196,67 +272,10 @@ class Ligand_Protein_Dataset(Dataset):
         return self._offsets[-1]
 
     def _load_ligand(self, ligand_path):
-        """
-        Load ligand from MOL2 or SDF. If the MOL2 file fails to parse,
-        try the SDF file next to it.
-        """
-        ligand = None
-
-        if ligand_path.endswith(".mol2") and os.path.exists(ligand_path):
-            ligand = MolFromMol2File(
-                ligand_path,
-                sanitize=True,
-                removeHs=False,
-            )
-
-        if ligand is not None:
-            return ligand
-
-        sdf_path = ligand_path[: -len(".mol2")] + ".sdf" if ligand_path.endswith(".mol2") else ligand_path
-
-        if os.path.exists(sdf_path):
-            suppl = Chem.SDMolSupplier(
-                sdf_path,
-                sanitize=True,
-                removeHs=False,
-            )
-
-            if suppl is not None and len(suppl) > 0:
-                ligand = suppl[0]
-
-        return ligand
+        return load_ligand(ligand_path)
 
     def _load_pocket(self, pocket_path):
-        """
-        Load protein pocket from PDB file.
-
-        pocket_hydrogens:
-            "all"   - keep every hydrogen in the file as a node
-            "polar" - drop hydrogens bonded to carbon
-            "none"  - heavy atoms only
-        Removed hydrogens are kept as H counts on their heavy atom,
-        so GetTotalNumHs() stays correct.
-        """
-        if not os.path.exists(pocket_path):
-            return None
-
-        pocket = MolFromPDBFile(
-            pocket_path,
-            sanitize=True,
-            removeHs=False,
-        )
-
-        if pocket is None or self.pocket_hydrogens == "all":
-            return pocket
-
-        if self.pocket_hydrogens == "none":
-            params = Chem.RemoveHsParameters()
-            params.removeDegreeZero = True
-            pocket = Chem.RemoveHs(pocket, params, sanitize=False)
-            pocket.UpdatePropertyCache(strict=False)
-            return pocket
-
-        return remove_nonpolar_hydrogens(pocket)
+        return load_pocket(pocket_path, self.pocket_hydrogens)
 
     def _build_graph(self, row):
         """
@@ -434,4 +453,4 @@ class Ligand_Protein_Dataset(Dataset):
         data.esm_vec = esm_vec.view(1, -1)
         data.has_esm = torch.tensor([has_esm], dtype=torch.float32)
 
-        return data
+        return data
